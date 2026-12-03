@@ -54,14 +54,32 @@ git_changes() {
     return 0
 }
 
-# Wrap a shell snippet so it runs in the current pane's cwd. On success the
+# Run a command (argv) inside a popup at the current pane's cwd. On success the
 # popup auto-closes after a few seconds; on error it waits for a keypress.
 run_in_popup() {
-    local snippet="$1"
-    local path
+    local path cmd
     path=$(pane_path)
+    cmd=$(printf '%q ' "$@")
     tmux display-popup -E -w 80% -h 70% -d "$path" \
-        "bash -c $(printf '%q' "$snippet"); status=\$?; echo; if [ \$status -eq 0 ]; then read -t 3 -n1 -s -r -p '[closing in 3s — press any key]' || true; else read -n1 -s -r -p '[error — any key to close]'; fi"
+        "$cmd; status=\$?; echo; if [ \$status -eq 0 ]; then read -t 3 -n1 -s -r -p '[closing in 3s — press any key]' || true; else read -n1 -s -r -p '[error — any key to close]'; fi"
+}
+
+# Multi-step actions. These run inside the popup (cwd = pane path) via the
+# "run" sub-command, so they read top-to-bottom instead of as packed one-liners.
+action_rebase() {
+    local default
+    default=$(default_branch)
+    echo "Rebasing onto origin/$default..."
+    echo
+    git fetch origin && git rebase "origin/$default"
+}
+
+action_checkout_default() {
+    local default
+    default=$(default_branch)
+    echo "Checking out $default..."
+    echo
+    git checkout "$default" && git pull
 }
 
 show_menu() {
@@ -134,30 +152,36 @@ case "${1:-menu}" in
     menu)
         show_menu
         ;;
+    # Multi-step actions: open a popup that runs the matching action_* function.
+    rebase)
+        run_in_popup bash "$SCRIPT" run rebase
+        ;;
+    checkout-default)
+        run_in_popup bash "$SCRIPT" run checkout-default
+        ;;
+    run)
+        case "${2:-}" in
+            rebase)           action_rebase ;;
+            checkout-default) action_checkout_default ;;
+            *) echo "Unknown action: ${2:-}" >&2; exit 1 ;;
+        esac
+        ;;
     switch)
         # fzf over local branches by recency; pick one, check it out.
         snippet='branch=$(git branch --sort=-committerdate --format="%(refname:short)" | fzf --header="Switch branch" --height=100%) && [ -n "$branch" ] && git checkout "$branch"'
-        run_in_popup "$snippet"
+        run_in_popup bash -c "$snippet"
         ;;
     pull)
-        run_in_popup 'git pull'
+        run_in_popup git pull
         ;;
     add)
-        run_in_popup 'git add -p'
+        run_in_popup git add -p
         ;;
     reset)
-        run_in_popup 'git reset'
-        ;;
-    checkout-default)
-        snippet='default=$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed "s@^refs/remotes/origin/@@"); default=${default:-main}; echo "Checking out $default..."; echo; git checkout "$default" && git pull'
-        run_in_popup "$snippet"
+        run_in_popup git reset
         ;;
     push)
-        run_in_popup 'git push'
-        ;;
-    rebase)
-        snippet='default=$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed "s@^refs/remotes/origin/@@"); default=${default:-main}; echo "Rebasing onto origin/$default..."; echo; git fetch origin && git rebase "origin/$default"'
-        run_in_popup "$snippet"
+        run_in_popup git push
         ;;
     commit-prompt)
         tmpfile=$(mktemp -t tmux-git-commit.XXXXXX)
@@ -172,10 +196,10 @@ case "${1:-menu}" in
         fi
         # Use -F to read the message from a file so we don't have to escape.
         snippet="git commit -F '$msgfile'; rm -f '$msgfile'"
-        run_in_popup "$snippet"
+        run_in_popup bash -c "$snippet"
         ;;
     *)
-        echo "Usage: $0 [menu|switch|pull|push|rebase|commit-prompt|commit FILE]" >&2
+        echo "Usage: $0 [menu|switch|pull|push|rebase|checkout-default|commit-prompt|commit FILE]" >&2
         exit 1
         ;;
 esac
